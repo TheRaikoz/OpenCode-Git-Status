@@ -12,13 +12,27 @@ A plugin that shows the Git branch and file changes for the active local session
 
 The plugin checks Git status every three seconds after the previous check finishes. It is hidden in remote sessions and outside Git repositories.
 
+## Screenshots
+
+**Status bar** — the current branch and counts for staged, modified, and new files.
+
+![Git status bar on the feature/dispatch-alerts branch](docs/screenshots/status-bar.png)
+
+**File list** — file-type icons, parent directories, and added and removed line counts.
+
+![List of new files with icons, directories, and line counts](docs/screenshots/file-list.png)
+
+**Diff preview** — select a file to see its changes.
+
+![Diff preview showing the new overdue shipment badge style in orders.css](docs/screenshots/file-diff.png)
+
 ## Installation
 
 Requires OpenCode Desktop 2.6.0 (GUI plugin contract 1.21) and Git on `PATH`. Desktop loads the plugin source directly; no build or npm install is needed to use it.
 
 ### From npm
 
-After the first package release, add `@raikoz/opencode-git-status@latest` to `plugins` in your global `opencode.json` or `opencode.jsonc`. Keep any existing entries.
+Add `@raikoz/opencode-git-status@latest` to `plugins` in your global `opencode.json` or `opencode.jsonc`. If you already use a local checkout of this plugin, replace its `file:` entry. Keep entries for other plugins.
 
 ```jsonc
 {

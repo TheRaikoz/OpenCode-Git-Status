@@ -6,3 +6,5 @@
 /.env
 /.env.*
 /.opencode/
+/.screenshot-demo/
+/.screenshots/
