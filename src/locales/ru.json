@@ -1,0 +1,8 @@
+{
+  "staged": "Индекс",
+  "modified": "Изм.",
+  "untracked": "Новые",
+  "unavailable": "Статус Git недоступен",
+  "loading": "Загрузка изменений…",
+  "missing": "В OpenCode нет сравнения для этого файла."
+}

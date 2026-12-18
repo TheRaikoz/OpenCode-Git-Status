@@ -1,0 +1,8 @@
+{
+  "staged": "Staged",
+  "modified": "Modified",
+  "untracked": "New",
+  "unavailable": "Git status unavailable",
+  "loading": "Loading changes…",
+  "missing": "OpenCode has no diff for this file."
+}

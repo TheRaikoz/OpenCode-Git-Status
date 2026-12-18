@@ -1,0 +1,32 @@
+{
+  "name": "@raikoz/opencode-git-status",
+  "version": "0.2.0",
+  "description": "Git branch and file change summaries in the OpenCode Desktop status bar.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheRaikoz/OpenCode-Git-Status.git"
+  },
+  "type": "commonjs",
+  "exports": {
+    "./gui-experimental": "./src/plugin.toml"
+  },
+  "files": [
+    "src/*.js",
+    "src/plugin.toml",
+    "src/locales/",
+    "README.ru.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "tsc -p src/tsconfig.json",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.0",
+    "typescript": "5.9.3"
+  }
+}
