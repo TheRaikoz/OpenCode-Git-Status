@@ -59,9 +59,9 @@ GitHub Actions runs these checks on Windows and Linux.
 
 ## Releases
 
-To publish a GitHub release, keep the version in `package.json`, `package-lock.json`, and `src/plugin.toml` in sync, then push a matching tag such as `v0.2.0`. After both CI jobs pass, GitHub Actions creates the release with generated notes. The **Source code (zip)** archive can be used for installation.
+Keep the version in `package.json`, `package-lock.json`, and `src/plugin.toml` in sync. Push the release commit, then push a matching tag such as `v0.2.1` in a separate command. After CI passes on Windows and Linux, GitHub Actions creates a GitHub Release and publishes the package to npm. The GitHub Release's **Source code (zip)** archive can also be used for installation.
 
-To publish the same version to npm, check out the release tag. Sign in with `npm login --registry=https://registry.npmjs.org/`, inspect the package with `npm pack --dry-run`, then run `npm publish`. The package is configured for public access. GitHub Releases and npm publishing are separate.
+Before the first automated release, configure a [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) in the npm package settings: select **GitHub Actions**, enter owner `TheRaikoz`, repository `OpenCode-Git-Status`, and workflow filename `ci.yml`, leave the environment name blank, and enable **Allow npm publish**. No npm token is needed in GitHub. Publish within two days of adding the trust configuration so npm can validate it.
 
 ## License
 
