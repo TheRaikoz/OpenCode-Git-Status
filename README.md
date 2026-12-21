@@ -10,7 +10,16 @@ A plugin that shows the Git branch and file changes for the active local session
 - See how far the branch is ahead of or behind its upstream using local Git data. The plugin does not run `git fetch`.
 - Click a non-zero count to see file names, directories, file-type icons, and added/removed line counts from the OpenCode diff. Select a file to open its diff. A dash means line counts are unavailable.
 
-The plugin checks Git status every three seconds after the previous check finishes. It is hidden in remote sessions and outside Git repositories.
+The plugin checks Git status every three seconds after the previous check finishes. It is hidden in remote sessions.
+
+## Status bar settings
+
+In the **Settings → Git Status** sidebar page, choose alignment, row order, wrapping and compact labels. By default, Git uses a separate left-aligned row and hides outside Git repositories. Settings persist across restarts.
+
+- **Automatic** shortens labels and limits branch width below 620 points.
+- **Shared row** is an experimental manual mode. At widths of 1280 points or more, Git shifts 26 points toward the adjacent row. Choose a free area on the left, in the center or on the right. Narrower windows use a separate row.
+
+OpenCode does not report adjacent row visibility or available space. If the neighboring row disappears or changes size, Git can cover window content. Choose **Separate row** in those cases. Users of the previous sharing mode must opt in again after updating.
 
 ## Screenshots
 

@@ -1,6 +1,6 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "git-status-desktop"
 name = "Git Status"
-version = "0.2.1"
+version = "0.3.0"
 contract = "1.21"
 capabilities = ["process"]

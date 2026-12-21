@@ -31,12 +31,16 @@ test("вне репозитория строка скрыта, ошибки за
 test("нижняя строка, список, сравнение и смена сессии во время запроса", async () => {
   const jobs = []
   const dialogs = {}
+  let settingsPage
+  const stored = { placement: "shared" }
   let slot, activeDialog, reroute, tick, finish, diffChanged
   let diffStatus = "ready"
   let openedDiffs = 0
   let closedDiffs = 0
   let local = true
   const ui = {
+    select: (props) => props, switch: (props) => props,
+    settingsList: (_, rows) => rows, settingsRow: (entry, control) => ({ ...entry, control }),
     text: (text, props) => ({ text, ...props }), icon: (name) => name,
     button: (props) => props, row: (props, items) => ({ ...props, items }),
     col: (props, items) => ({ ...props, items }), virtualList: (props) => props, diffView: (props) => props,
@@ -49,6 +53,14 @@ test("нижняя строка, список, сравнение и смена 
   })
   const view = { Memo: (_, version, build) => build(), Handler: (fn) => fn }
   const services = {
+    Store: { Value(id, initial) {
+      const callbacks = []
+      return {
+        Get: () => stored[id] ?? initial,
+        Set(value) { stored[id] = value; callbacks.forEach((fn) => fn(value)) },
+        Changed: { Connect: (fn) => callbacks.push(fn) },
+      }
+    } },
     Sessions: { Routed: () => ({ id: "1", directory: "D:\\my repo" }), RoutedChanged: { Connect: (fn) => { reroute = fn } } },
     Server: { IsLocal: () => local, Connected: { Connect() {} } },
     Dialog: {
@@ -83,11 +95,27 @@ test("нижняя строка, список, сравнение и смена 
   }
   entry.exports({
     services, CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
-    AddSlot: (spec) => { slot = spec }, AddDialog: (spec) => { dialogs[spec.id] = spec },
+    AddSettingsPage: (spec) => { settingsPage = spec; return { Refresh() {} } },
+    AddSlot: (spec) => {
+      assert.equal(slot, undefined)
+      slot = spec
+      return { Withdraw() { slot = undefined } }
+    },
+    AddDialog: (spec) => { dialogs[spec.id] = spec },
   })
   await jobs[0]
   assert.equal(slot.at, "window.bottom")
-  const row = slot.render(view).items
+  const bar = (width = 1600) => slot.render(view, { width })
+  assert.equal(settingsPage.title, "Git Status")
+  assert.equal(settingsPage.page, undefined)
+  assert.equal(settingsPage.render(view).length, 6)
+  assert.equal(stored.placement, "separate")
+  const change = (id, value) => settingsPage.render(view).find(row => row.id === id).control.onChange(
+    typeof value === "boolean" ? { checked: value } : { value })
+  assert.equal(bar().justify, "start")
+  assert.equal(bar().wrap, true)
+  assert.ok(slot.order < 0)
+  const row = bar().items
   assert.equal(row[0].items[0], "branch")
   assert.equal(row[0].items[1].text, "main")
   assert.equal(row[2].onPress, undefined)
@@ -139,6 +167,41 @@ test("нижняя строка, список, сравнение и смена 
   assert.equal(closedDiffs, 2)
   finish({ ok: true, stdout: "# branch.head stale\0" })
   await pending
-  assert.equal(slot.render(view), null)
+  assert.equal(bar(), null)
   assert.equal(jobs.length, 1)
+
+  local = true
+  services.Process.RunAsync = async () => ({ ok: false, stderr: "fatal: not a git repository" })
+  reroute()
+  await jobs[1]
+  assert.equal(bar(), null)
+  change("hideOutside", false)
+  assert.equal(bar().items[0].text, "outside")
+
+  services.Process.RunAsync = async () => ({ ok: true, stdout: "# branch.head main\0" })
+  await tick()
+  change("placement", "auto")
+  assert.equal(bar(500).items[2].items[0].text, "stagedShort")
+  assert.equal(bar().items[2].items[0].text, "staged")
+  change("compact", true)
+  assert.equal(bar().items[2].items[0].text, "stagedShort")
+  change("wrap", false)
+  assert.equal(bar().wrap, false)
+  change("placement", "overlay")
+  assert.equal(bar().ml, 0)
+  assert.equal(bar(900).w, "full")
+  assert.equal(bar().mb, -26)
+  change("order", "below")
+  assert.ok(slot.order > 0)
+  assert.equal(bar().mt, -26)
+  assert.equal(bar().w, 800)
+  change("alignment", "center")
+  assert.equal(bar().ml, 400)
+  change("alignment", "end")
+  assert.equal(bar().justify, "end")
+  assert.equal(bar().ml, 800)
+  change("placement", "separate")
+  assert.equal(bar().w, "full")
+  assert.equal(bar().mt, undefined)
+  assert.equal(bar().ml, undefined)
 })
