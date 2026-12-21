@@ -1,10 +1,20 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { readGitStatus } = require("./git")
+const { readGitStatus, localBranches, switchBranch } = require("./git")
 
 const FILE_ROW_HEIGHT = 42
 const FILE_ROW_GAP = 4
 const FILE_LIST_MAX_HEIGHT = 420
+const PALETTE = /** @type {const} */ ({
+  green: ["status-success", "status-success-bg"],
+  yellow: ["status-warning", "status-warning-bg"],
+  blue: ["status-info", "status-info-bg"],
+  red: ["status-danger", "status-danger-bg"],
+})
+const SAMPLE = {
+  branch: "feature/search", tracking: { upstream: "origin/feature/search", ahead: 2, behind: 1 },
+  staged: ["a", "b"], modified: ["a", "c", "d"], untracked: ["e"],
+}
 
 module.exports = plugin.defineWindow((ctx) => {
   const { Sessions, Server, Process, Dialog, Diff, I18n } = ctx.services
@@ -12,6 +22,10 @@ module.exports = plugin.defineWindow((ctx) => {
   const t = (key) => I18n.T(key)
   let generation = 0
   let timer
+  let pendingRefresh
+  let picker = null
+  const search = ctx.CreateEditor()
+  search.Changed.Connect(() => changed.Fire())
   let status = null
   let outside = false
   let failure = ""
@@ -25,7 +39,7 @@ module.exports = plugin.defineWindow((ctx) => {
       entry: { id, title: t(id), description },
       render: (view) => choices ? ui.select({
         key: id, w: 210, value: value.Get(),
-        options: choices.map((item) => ({ value: item, label: t(item) })),
+        options: choices.map((item) => ({ value: item, label: id === "interval" ? `${item} ${t("seconds")}` : t(item) })),
         onChange: view.Handler(({ value: next }) => {
           if (choices.includes(next)) value.Set(next)
         }),
@@ -50,15 +64,49 @@ module.exports = plugin.defineWindow((ctx) => {
   const wrap = setting("wrap", true)
   const hideOutside = setting("hideOutside", true)
   const compact = setting("compact", false)
+  const iconsOnly = setting("iconsOnly", false)
+  const hideZeros = setting("hideZeros", false)
+  const interval = setting("interval", "3", ["1", "3", "5", "10", "30", "60"])
+  const displayEnd = controls.length
+  const showBranch = setting("showBranch", true)
+  const showTracking = setting("showTracking", true)
+  const counters = [
+    { kind: "staged", icon: "✓", visible: setting("showStaged", true) },
+    { kind: "modified", icon: "✎", visible: setting("showModified", true) },
+    { kind: "untracked", icon: "+", visible: setting("showUntracked", true) },
+  ]
+  const visibilityEnd = controls.length
+  const colors = {
+    staged: setting("stagedColor", "green", Object.keys(PALETTE)),
+    modified: setting("modifiedColor", "yellow", Object.keys(PALETTE)),
+    untracked: setting("untrackedColor", "blue", Object.keys(PALETTE)),
+  }
 
   const settingsPage = ctx.AddSettingsPage({
     id: "settings",
     title: "Git Status",
     icon: "branch",
     entries: controls.map(({ entry }) => entry),
-    render: (view) => ui.settingsList({ w: "full" }, controls.map(({ entry, render }) =>
-      ui.settingsRow(entry, render(view))
-    )),
+    render: (view) => {
+      const group = (title, from, to) => ui.settingsList({ title: t(title), w: "full" },
+        controls.slice(from, to).map(({ entry, render }) => ui.settingsRow(entry, render(view))))
+      return ui.col({ w: "full", gap: 12 }, [
+        ui.text(t("sample"), { color: "text-weak" }),
+        drawBar(view, SAMPLE, 0, false, true) || ui.text(t("emptyBar")),
+        group("appearance", 0, displayEnd),
+        group("elements", displayEnd, visibilityEnd),
+        group("colors", visibilityEnd, controls.length),
+      ])
+    },
+  })
+
+  function schedule(refresh) {
+    clearTimeout(timer)
+    pendingRefresh = refresh
+    timer = setTimeout(refresh, Number(interval.Get()) * 1000)
+  }
+  interval.Changed.Connect(() => {
+    if (pendingRefresh) schedule(pendingRefresh)
   })
 
   function dismissFiles() {
@@ -71,16 +119,19 @@ module.exports = plugin.defineWindow((ctx) => {
   function reset() {
     const token = ++generation
     clearTimeout(timer)
+    pendingRefresh = null
+    picker = null
     status = null
     outside = false
     failure = ""
-    if (Dialog.IsOpen("files") || Dialog.IsOpen("preview")) Dialog.Close()
+    if (Dialog.IsOpen("files") || Dialog.IsOpen("preview") || Dialog.IsOpen("branches")) Dialog.Close()
     dismissFiles()
     const session = Sessions.Routed()
     if (!session || !Server.IsLocal()) return
 
     async function refresh() {
       if (token !== generation) return
+      pendingRefresh = null
       if (Sessions.Routed()?.id !== session.id || !Server.IsLocal()) return reset()
       let next = null
       let error = ""
@@ -94,7 +145,7 @@ module.exports = plugin.defineWindow((ctx) => {
       outside = !next && !error
       failure = error
       changed.Fire()
-      timer = setTimeout(refresh, 3000)
+      schedule(refresh)
     }
     task.spawn(refresh)
   }
@@ -117,16 +168,26 @@ module.exports = plugin.defineWindow((ctx) => {
     const width = props.width || 0
     const shared = !!status && placement.Get() === "overlay" && width >= 1280
     return view.Memo("git", `${changed.Version()}:${width}:${shared}`, () => {
-      const justify = alignment.Get()
       if (!status) {
         if (!failure && (!outside || hideOutside.Get())) return null
-        return ui.row({ w: "full", justify, align: "center", px: 12, h: 26 }, [
+        return ui.row({ w: "full", justify: alignment.Get(), align: "center", px: 12, h: 26 }, [
           ui.text(t(failure ? "unavailable" : "outside"), { help: failure || undefined, size: 12 }),
         ])
       }
-      const small = compact.Get() || (placement.Get() === "auto" && width > 0 && width < 620)
+      return drawBar(view, status, width, shared, false)
+    })
+  }
+
+  function drawBar(view, data, width, shared, preview) {
+      const justify = alignment.Get()
+      const icons = iconsOnly.Get()
+      const small = icons || compact.Get() || (placement.Get() === "auto" && width > 0 && width < 620)
       const multiline = !shared && wrap.Get()
-      const { branch, tracking } = status
+      const { branch, tracking } = data
+      const tracked = showTracking.Get() && tracking
+      const visible = counters.filter(({ kind, visible }) =>
+        visible.Get() && (!hideZeros.Get() || data[kind].length))
+      if (!showBranch.Get() && !tracked && !visible.length) return null
       // Only the chosen half of the adjacent row should receive Git clicks.
       const half = Math.floor(width / 2)
       const overlap = shared ? {
@@ -139,24 +200,24 @@ module.exports = plugin.defineWindow((ctx) => {
         align: "center", gap: small ? 4 : 8, px: 12, pb: shared ? 0 : 4,
         minH: 26, h: multiline ? undefined : 26, wrap: multiline, clip: !multiline,
       }, [
-        ui.row({
+        showBranch.Get() && ui.row({
           align: "center", gap: 5, px: 6, py: 2, radius: 5,
           fill: "surface-1", help: branch, shrink: true,
+          role: preview ? undefined : "button", focusable: !preview,
+          cursor: preview ? "default" : "pointer",
+          onPress: preview ? undefined : view.Handler(openBranches),
         }, [
           ui.icon("branch", { size: 14, color: "text-interactive" }),
-          ui.text(branch, { size: 12, weight: 550, color: "text-base", maxW: small ? 120 : 250, truncate: true }),
+          !icons && ui.text(branch, { size: 12, weight: 550, color: "text-base", maxW: small ? 120 : 250, truncate: true }),
         ]),
-        tracking && ui.row({ gap: 5, help: tracking.upstream }, [
+        tracked && ui.row({ gap: 5, help: tracking.upstream }, [
           ui.text(`↑${tracking.ahead}`, { size: 12, color: tracking.ahead ? "text-interactive" : "text-weak" }),
           ui.text(`↓${tracking.behind}`, { size: 12, color: tracking.behind ? "text-interactive" : "text-weak" }),
         ]),
-        .../** @type {const} */ ([
-          { kind: "staged", color: "status-success", fill: "status-success-bg" },
-          { kind: "modified", color: "status-warning", fill: "status-warning-bg" },
-          { kind: "untracked", color: "status-info", fill: "status-info-bg" },
-        ]).map(({ kind, color, fill }) => {
-          const files = status[kind]
-          const active = files.length > 0
+        ...visible.map(({ kind, icon }) => {
+          const [color, fill] = PALETTE[colors[kind].Get()]
+          const files = data[kind]
+          const active = !preview && files.length > 0
           return ui.row({
             align: "center", gap: 2, px: 3, py: 1, radius: 4,
             role: active ? "button" : undefined, focusable: active,
@@ -175,15 +236,97 @@ module.exports = plugin.defineWindow((ctx) => {
               Dialog.Open("files")
             }) : undefined,
           }, [
-            ui.text(small ? t(`${kind}Short`) : t(kind), { size: 12, color: "text-base", help: t(kind) }),
-            ui.row({ px: 4, radius: 4, fill: active ? fill : undefined }, [
-              ui.text(String(files.length), { size: 12, weight: 550, color: active ? color : "text-weak" }),
+            ui.text(icons ? icon : small ? t(`${kind}Short`) : t(kind), { size: 12, color: "text-base", help: t(kind) }),
+            ui.row({ px: 4, radius: 4, fill: files.length ? fill : undefined }, [
+              ui.text(String(files.length), { size: 12, weight: 550, color: files.length ? color : "text-weak" }),
             ]),
           ])
         }),
       ])
-    })
   }
+
+  function isActive(state) {
+    const session = Sessions.Routed()
+    return picker === state && Server.IsLocal() && session?.id === state.session.id
+      && session.directory === state.session.directory
+  }
+
+  async function openBranches() {
+    const session = Sessions.Routed()
+    if (!session || !Server.IsLocal() || picker) return
+    const state = { session, rows: [], loading: true, error: "" }
+    picker = state
+    search.SetText("")
+    changed.Fire()
+    Dialog.Open("branches")
+    try {
+      state.rows = await localBranches(Process, session.directory)
+    } catch (error) {
+      state.error = String(error)
+    } finally {
+      state.loading = false
+      if (isActive(state)) changed.Fire()
+    }
+  }
+
+  let switching = false
+  async function chooseBranch(state, branch) {
+    if (!isActive(state) || switching || branch.current || branch.busy) return
+    switching = true
+    state.error = ""
+    changed.Fire()
+    try {
+      const result = await switchBranch(Process, state.session.directory, branch, () => isActive(state))
+      if (result === "switched") {
+        if (isActive(state)) reset()
+      } else if (result !== "cancelled") state.error = t(result)
+    } catch (error) {
+      state.error = String(error)
+    } finally {
+      switching = false
+      changed.Fire()
+    }
+  }
+
+  ctx.AddDialog({
+    id: "branches",
+    title: t("branches"),
+    size: "tall",
+    onDismiss: () => { picker = null },
+    render: (view) => view.Memo("branches", changed.Version(), () => {
+      const state = picker
+      if (!state) return null
+      const query = search.Text().trim().toLowerCase()
+      const rows = state.rows.filter(({ name }) => name.toLowerCase().includes(query))
+      const dirty = status && (status.staged.length || status.modified.length || status.untracked.length)
+      const message = state.error || (state.loading ? t("loadingBranches") : switching ? t("switching")
+        : dirty ? t("dirty") : !rows.length ? t("noBranches") : "")
+      return ui.col({ w: "full", pad: 12, gap: 8, shrink: true, minH: 0 }, [
+        ui.field({ editor: search, placeholder: t("search"), clearable: true, w: "full" }),
+        message && ui.text(message, {
+          w: "full", minW: 0, wrap: true, size: 12,
+          color: state.error || dirty ? "status-warning" : "text-weak",
+        }),
+        rows.length > 0 && ui.virtualList({
+          count: rows.length, estimatedRowHeight: 32, h: Math.min(384, rows.length * 32),
+          w: "full", minH: 0, shrink: true, version: changed.Version(),
+          renderRow: (index) => {
+            const branch = rows[index]
+            const enabled = !dirty && !branch.current && !branch.busy && !switching
+            return ui.row({
+              h: 32, w: "full", px: 8, gap: 8, align: "center", radius: 4,
+              role: enabled ? "button" : undefined, focusable: enabled,
+              hover: enabled ? "surface-1" : undefined, cursor: enabled ? "pointer" : "default",
+              onPress: enabled ? view.Handler(() => chooseBranch(state, branch)) : undefined,
+            }, [
+              ui.text(branch.name, { grow: 1, shrink: true, truncate: true, help: branch.name }),
+              (branch.current || branch.busy) && ui.text(t(branch.current ? "current" : "busy"), { color: "text-weak" }),
+            ])
+          },
+        }),
+      ])
+    }),
+  })
 
   ctx.AddDialog({
     id: "files",

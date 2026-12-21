@@ -16,6 +16,40 @@ test("статус, переименование, конфликт и расхо
   })
 })
 
+test("локальные ветки: текущая, занятая и доступная", async () => {
+  const rows = await git.localBranches({ RunAsync: async ({ args }) => {
+    assert.equal(args.at(-1), "refs/heads/")
+    return { ok: true, stdout: "*\tmain\tbusy\n \twork\tbusy\n \tfix/ошибка\t\n" }
+  } }, "/repo")
+  assert.deepEqual(rows, [
+    { name: "main", current: true, busy: false },
+    { name: "work", current: false, busy: true },
+    { name: "fix/ошибка", current: false, busy: false },
+  ])
+  for (const row of rows.slice(0, 2)) assert.equal(await git.switchBranch({}, "/repo", row, () => true), "blocked")
+})
+
+test("перед переключением проверяются изменения, ошибки статуса и актуальность сессии", async () => {
+  const calls = []
+  let check
+  const proc = { RunAsync: async ({ args }) => {
+    calls.push(args.slice(5))
+    return check
+  } }
+  const run = (active = true) => git.switchBranch(proc, "/repo", { name: "fix/test" }, () => active)
+  for (const stdout of ["?? new\0", "M  staged\0", " M modified\0", "UU conflict\0"]) {
+    check = { ok: true, stdout }
+    assert.equal(await run(), "dirty")
+  }
+  check = { ok: false, stderr: "failed" }
+  await assert.rejects(run(), /failed/)
+  check = { ok: true, stdout: "" }
+  assert.equal(await run(false), "cancelled")
+  assert.ok(calls.every(args => args[0] === "status" && args.includes("--untracked-files=all")))
+  assert.equal(await run(), "switched")
+  assert.deepEqual(calls.at(-1), ["switch", "--no-guess", "--no-overwrite-ignore", "--", "fix/test"])
+})
+
 test("отдельный HEAD без отслеживаемой ветки", () => {
   const status = git.parseStatus("# branch.oid abcdef1234\0# branch.head (detached)\0")
   assert.equal(status.branch, "HEAD (abcdef1)")
@@ -33,13 +67,15 @@ test("нижняя строка, список, сравнение и смена 
   const dialogs = {}
   let settingsPage
   const stored = { placement: "shared" }
-  let slot, activeDialog, reroute, tick, finish, diffChanged
+  let slot, activeDialog, reroute, tick, finish, diffChanged, delayMs
+  let query = ""
+  const editor = { Text: () => query, SetText: (text) => { query = text }, Changed: { Connect() {} } }
   let diffStatus = "ready"
   let openedDiffs = 0
   let closedDiffs = 0
   let local = true
   const ui = {
-    select: (props) => props, switch: (props) => props,
+    select: (props) => props, switch: (props) => props, field: (props) => props,
     settingsList: (_, rows) => rows, settingsRow: (entry, control) => ({ ...entry, control }),
     text: (text, props) => ({ text, ...props }), icon: (name) => name,
     button: (props) => props, row: (props, items) => ({ ...props, items }),
@@ -49,7 +85,7 @@ test("нижняя строка, список, сравнение и смена 
   const entry = { exports: {} }
   runInNewContext(readFileSync("src/init.js", "utf8"), {
     module: entry, require: (id) => modules[id], task: { spawn: (fn) => jobs.push(fn()) },
-    clearTimeout: () => {}, setTimeout: (fn, delay) => { assert.equal(delay, 3000); tick = fn },
+    clearTimeout: () => {}, setTimeout: (fn, delay) => { delayMs = delay; tick = fn },
   })
   const view = { Memo: (_, version, build) => build(), Handler: (fn) => fn }
   const services = {
@@ -94,7 +130,7 @@ test("нижняя строка, список, сравнение и смена 
     },
   }
   entry.exports({
-    services, CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
+    services, CreateSignal: () => ({ Fire() {}, Version: () => 1 }), CreateEditor: () => editor,
     AddSettingsPage: (spec) => { settingsPage = spec; return { Refresh() {} } },
     AddSlot: (spec) => {
       assert.equal(slot, undefined)
@@ -108,9 +144,11 @@ test("нижняя строка, список, сравнение и смена 
   const bar = (width = 1600) => slot.render(view, { width })
   assert.equal(settingsPage.title, "Git Status")
   assert.equal(settingsPage.page, undefined)
-  assert.equal(settingsPage.render(view).length, 6)
+  const page = () => settingsPage.render(view).items
+  const fields = () => page().slice(2).flat()
+  assert.equal(fields().length, 17)
   assert.equal(stored.placement, "separate")
-  const change = (id, value) => settingsPage.render(view).find(row => row.id === id).control.onChange(
+  const change = (id, value) => fields().find(row => row.id === id).control.onChange(
     typeof value === "boolean" ? { checked: value } : { value })
   assert.equal(bar().justify, "start")
   assert.equal(bar().wrap, true)
@@ -204,4 +242,43 @@ test("нижняя строка, список, сравнение и смена 
   assert.equal(bar().w, "full")
   assert.equal(bar().mt, undefined)
   assert.equal(bar().ml, undefined)
+  assert.equal(delayMs, 3000)
+  for (const seconds of [1, 3, 5, 10, 30, 60]) {
+    change("interval", String(seconds))
+    assert.equal(delayMs, seconds * 1000)
+  }
+  change("interval", "0")
+  assert.equal(delayMs, 60000)
+  change("hideZeros", true)
+  assert.equal(bar().items.length, 2)
+  change("showBranch", false)
+  assert.equal(bar(), null)
+  change("showBranch", true)
+  change("iconsOnly", true)
+  change("modifiedColor", "red")
+  const sample = page()[1].items
+  assert.equal(sample[0].onPress, undefined)
+  assert.equal(sample[0].items[1], false)
+  assert.equal(sample[3].items[0].text, "✎")
+  assert.equal(sample[3].items[1].fill, "status-danger-bg")
+  assert.equal(sample[3].onPress, undefined)
+  change("showModified", false)
+  assert.equal(page()[1].items.length, 4)
+
+  services.Process.RunAsync = async ({ args }) => {
+    if (args[5] === "for-each-ref") return { ok: true, stdout: "*\tmain\tbusy\n \tother\tbusy\n \tfix/Test\t\n" }
+    assert.equal(args[5], "status")
+    return { ok: true, stdout: "?? new\0" }
+  }
+  await bar().items[0].onPress()
+  assert.equal(activeDialog, "branches")
+  const picker = () => dialogs.branches.render(view).items
+  assert.equal(picker()[2].renderRow(0).onPress, undefined)
+  assert.equal(picker()[2].renderRow(1).onPress, undefined)
+  editor.SetText("TEST")
+  assert.equal(picker()[2].count, 1)
+  await picker()[2].renderRow(0).onPress()
+  assert.equal(picker()[1].text, "dirty")
+  assert.equal(picker()[1].wrap, true)
+  assert.equal(picker()[1].w, "full")
 })

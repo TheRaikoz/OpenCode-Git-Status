@@ -1,18 +1,50 @@
-async function readGitStatus(processes, directory) {
-  if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(directory)) return null
-  const result = await processes.RunAsync({
+function runGit(processes, directory, args, timeout = 5) {
+  return processes.RunAsync({
     program: "git",
-    args: [
-      "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", directory,
-      "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all",
-    ],
+    args: ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", directory, ...args],
     env: { LC_ALL: "C" },
     encoding: "utf8",
-    timeout: 5,
+    timeout,
   })
+}
+
+async function readGitStatus(processes, directory) {
+  if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(directory)) return null
+  const result = await runGit(processes, directory, [
+    "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all",
+  ])
   if (result.ok) return parseStatus(result.stdout)
   if (result.stderr.startsWith("fatal: not a git repository")) return null
   throw new Error(result.error || result.stderr || "git status")
+}
+
+async function localBranches(processes, directory) {
+  const result = await runGit(processes, directory, [
+    "for-each-ref", "--sort=refname", "--sort=-HEAD",
+    "--format=%(HEAD)%09%(refname:strip=2)%09%(if)%(worktreepath)%(then)busy%(end)",
+    "refs/heads/",
+  ])
+  if (!result.ok) throw new Error(result.error || result.stderr || "git for-each-ref")
+  return result.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [head, name, state] = line.split("\t")
+    return { name, current: head === "*", busy: head !== "*" && state === "busy" }
+  })
+}
+
+async function switchBranch(processes, directory, branch, stillActive) {
+  if (!branch.name || branch.current || branch.busy || branch.name.startsWith("-")) return "blocked"
+  // Check raw output immediately before switching, independently of the displayed snapshot.
+  const check = await runGit(processes, directory, [
+    "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none",
+  ])
+  if (!check.ok) throw new Error(check.error || check.stderr || "git status")
+  if (check.stdout !== "") return "dirty"
+  if (!stillActive()) return "cancelled"
+  const result = await runGit(processes, directory, [
+    "switch", "--no-guess", "--no-overwrite-ignore", "--", branch.name,
+  ], 60)
+  if (!result.ok) throw new Error(result.error || result.stderr || "git switch")
+  return "switched"
 }
 
 function parseStatus(output) {
@@ -66,4 +98,4 @@ function pathAfterFields(record, count) {
   return record.slice(metadata.length + 1)
 }
 
-module.exports = { readGitStatus, parseStatus }
+module.exports = { readGitStatus, parseStatus, localBranches, switchBranch }
